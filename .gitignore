@@ -1,0 +1,30 @@
+# --- Python ---
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+.pytest_cache/
+temp/
+.DS_Store
+
+# --- 密钥与运行缓存 ---
+.env
+.cache/
+
+# --- 原始文档：绝不入库 ---
+samples/*
+!samples/.gitkeep
+*.pdf
+!tests/fixtures/*.pdf
+
+# --- 转换产物：按交付要求随仓库提交 ---
+# 交付要求第 1 条：PPTX 及结果说明需放入仓库。
+# 若仓库改为私有或不宜公开，注释掉下面 6 行即可全部排除。
+output/*
+!output/.gitkeep
+!output/测试3.pptx
+!output/测试3_editable.pptx
+!output/text_layer.pptx
+!output/scanned_table.pptx
+!output/可编辑性验证.md
+!output/compare-page-*.png
