@@ -11,7 +11,11 @@ ENV PYTHONUNBUFFERED=1 \
     VISION_CACHE_DIR=/app/.cache/vision
 
 # OpenCV 运行所需的两个最小系统库；不装会在 import cv2 时直接报错。
-RUN apt-get update \
+# 先把 Debian 官方源换成清华镜像：国内直连 deb.debian.org 常年几十 KB/s，
+# 光拉 9.6MB 包索引就要好几分钟，换源后十几秒跑完。
+RUN sed -i 's|deb.debian.org|mirrors.tuna.tsinghua.edu.cn|g' \
+        /etc/apt/sources.list.d/debian.sources /etc/apt/sources.list 2>/dev/null; \
+    apt-get update \
     && apt-get install -y --no-install-recommends libgl1 libglib2.0-0 \
     && rm -rf /var/lib/apt/lists/*
 

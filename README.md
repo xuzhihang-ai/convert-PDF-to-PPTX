@@ -11,6 +11,7 @@
 
 ## 当前状态
 
+- **在线 Demo 已部署**：<http://111.231.10.129:8000>　（2 核 2G 云服务器，Docker 运行，上传 PDF 直接下载 PPTX；考核结束后可能下线，本地启动方式见「快速开始」）
 - 已按「只测 1 套 PDF」搭建并跑通。
 - 测试素材：`samples/测试3.pdf`（郑州莱奥特科技「柯幻熊猫 AI 智能体」画册，10 页，图片型 PDF，无文字层）。
 - 已接入 HR 提供的 OpenAI 兼容接口，用于版面理解与图表数据抽取。
@@ -54,6 +55,8 @@ pdf2pptx-studio/
 │   ├── test_text_tables.py
 │   └── verify_editable.py          # 可编辑性验证报告
 ├── .env.example
+├── .dockerignore
+├── Dockerfile                      # 部署镜像（内含国内 apt / pip 镜像源）
 ├── requirements.txt                # 直接依赖（版本范围）
 ├── requirements-lock.txt           # 完整依赖锁定（推荐用于复现）
 └── README.md
@@ -93,22 +96,31 @@ python -m app.cli convert tests/fixtures/scanned_table.pdf -o output/scanned_tab
 
 ### 公网部署（Docker）
 
-以下步骤针对一台全新的 Ubuntu 22.04 / 24.04、2 核 2G、已放行 8000 端口的云服务器。
+以下步骤针对一台全新的 Ubuntu 22.04 / 24.04、2 核 2G、已放行 8000 端口的云服务器。命令里的 `sudo` 不能省：`ubuntu` 是普通用户，写 `/etc` 和访问 Docker 套接字都需要提权。
 
 ```bash
-# 1. 安装 Docker（国内加速镜像）
-curl -fsSL https://get.docker.com | bash -s docker --mirror Aliyun
+# 1. 安装 Docker —— 用 Ubuntu 官方源，不要用 get.docker.com 一键脚本
+#    国内直连该脚本常报 curl: (35) Recv failure: Connection reset by peer
+sudo apt-get update && sudo apt-get install -y docker.io
+sudo systemctl enable --now docker
+docker --version
 
-# 2. 增加 2G swap：2G 内存实例跑 OCR 时峰值接近 1G，没有 swap 容易被 OOM 杀掉
+# 2. 配镜像加速：不配的话拉 python:3.13-slim 会超时
+sudo mkdir -p /etc/docker
+echo '{"registry-mirrors":["https://mirror.ccs.tencentyun.com"]}' | sudo tee /etc/docker/daemon.json
+sudo systemctl restart docker
+
+# 3. 增加 2G swap：2G 内存实例跑 OCR 峰值接近 1G，构建阶段也容易被 OOM 杀掉
 sudo fallocate -l 2G /swapfile && sudo chmod 600 /swapfile
 sudo mkswap /swapfile && sudo swapon /swapfile
 echo '/swapfile none swap sw 0 0' | sudo tee -a /etc/fstab
+free -h
 
-# 3. 获取代码
+# 4. 获取代码
 git clone https://github.com/xuzhihang-ai/convert-PDF-to-PPTX.git
 cd convert-PDF-to-PPTX
 
-# 4. 配置密钥（只写在服务器上，.env 已被 .gitignore 排除，不会进仓库）
+# 5. 配置密钥（只写在服务器上，.env 已被 .gitignore 排除，不会进仓库）
 cat > .env <<'EOF'
 VISION_BASE_URL=https://www.cnxmai.com
 VISION_API_KEY=在此填入密钥
@@ -116,27 +128,43 @@ VISION_MODEL=gpt-6.2-sol
 VISION_CONCURRENCY=2
 EOF
 
-# 5. 构建并启动
-docker build -t pdf2pptx .
-docker run -d --name pdf2pptx --restart unless-stopped \
+# 6. 构建（5～10 分钟，要下 400MB 左右依赖）
+sudo docker build -t pdf2pptx .
+
+# 7. 启动
+sudo docker run -d --name pdf2pptx --restart unless-stopped \
   -p 8000:8000 --env-file .env -m 1600m pdf2pptx
 
-# 6. 验证
-curl http://127.0.0.1:8000/health
-# 期望返回 {"status":"ok","max_mb":20,"max_pages":15}
+# 8. 验证
+sleep 20
+sudo docker ps                        # 状态应为 Up (healthy)
+curl -s http://127.0.0.1:8000/health  # 期望 {"status":"ok","max_mb":20,"max_pages":15}
 ```
 
 访问 `http://<公网IP>:8000`。国内服务器使用非 80 端口，无需备案。
 
+**实际部署时踩到的四个坑，记录下来避免重复：**
+
+1. **`get.docker.com` 一键脚本在国内服务器上必失败**，报 `curl: (35) Recv failure: Connection reset by peer`。它的 `--mirror Aliyun` 只是给脚本内部使用，`curl` 那一步照样直连 Docker 官方站。改用 `apt-get install docker.io` 一条命令解决。
+2. **所有命令都要带 `sudo`**。漏了会依次出现 `mkdir: cannot create directory '/etc/docker': Permission denied` 和 `permission denied while trying to connect to the docker API at unix:///var/run/docker.sock`。想省掉 `sudo` 可执行 `sudo usermod -aG docker $USER && newgrp docker`。
+3. **基础镜像内的 apt 源走 `deb.debian.org`，国内只有几十 KB/s**。`python:3.13-slim` 是 Debian 系统，`apt-get update` 光拉 9.6MB 包索引就要好几分钟，看起来像卡死。Dockerfile 里已把源替换为清华镜像，自行修改时请保留这一步。日志里出现 `deb.debian.org` 或 `trixie` 是**容器内的 Debian**，与宿主机 Ubuntu 无关，不需要处理宿主机的源。
+4. **构建不要直接挂在 VNC / SSH 前台**。会话中断会让构建前功尽弃，建议先 `sudo apt-get install -y tmux && tmux new -s build`，断了用 `tmux attach -t build` 接回来。
+
 日常运维：
 
 ```bash
-docker logs -f pdf2pptx          # 看日志
-docker restart pdf2pptx          # 重启
-docker stop pdf2pptx && docker rm pdf2pptx   # 停止并删除
-git pull && docker build -t pdf2pptx . && \
-  docker run -d --name pdf2pptx --restart unless-stopped \
-  -p 8000:8000 --env-file .env -m 1600m pdf2pptx   # 更新代码后重建
+sudo docker logs -f pdf2pptx                 # 看日志
+sudo docker restart pdf2pptx                 # 重启（不会重新读取 .env）
+sudo docker stop pdf2pptx && sudo docker rm pdf2pptx   # 停止并删除
+
+# 改完 .env 必须重建容器：--env-file 只在创建时读取，restart 不会加载新值
+sudo docker rm -f pdf2pptx && sudo docker run -d --name pdf2pptx \
+  --restart unless-stopped -p 8000:8000 --env-file .env -m 1600m pdf2pptx
+
+# 更新代码后重建
+git pull && sudo docker build -t pdf2pptx . && \
+  sudo docker rm -f pdf2pptx && sudo docker run -d --name pdf2pptx \
+  --restart unless-stopped -p 8000:8000 --env-file .env -m 1600m pdf2pptx
 ```
 
 **Demo 的资源约束**（`app/main.py` 内置，不需要额外配置）：
@@ -307,8 +335,8 @@ python -m app.cli convert samples/测试3.pdf -o output/测试3_cloud.pptx --bac
 - [x] 元素还原情况说明（`docs/还原情况说明.md`）
 - [x] 测试 PDF 产物（1 套，按 HR 通知）
 - [x] 依赖版本锁定（`requirements-lock.txt`）
-- [ ] GitHub 仓库与 README 提交
-- [ ] 正式在线 Demo 部署
+- [x] GitHub 仓库与 README 提交
+- [x] 正式在线 Demo 部署（<http://111.231.10.129:8000>）
 
 ## 注意事项
 
